@@ -1,230 +1,308 @@
 /**
  * @fluxstack/config — Config Schema System
  *
- * Laravel-inspired declarative configuration system with:
- * - Schema-based config declaration
- * - Automatic validation
- * - Type casting
- * - Default values
- * - Environment variable mapping
+ * Inspirado no `config/` do Laravel:
+ *  - cada arquivo de config declara um schema; `env()` só é lido AQUI, nunca no
+ *    resto do app (o app lê a config, não o ambiente);
+ *  - valores são convertidos e validados no boot — erro de config derruba o boot
+ *    com a lista completa de problemas (fail fast), em vez de virar `undefined`;
+ *  - um repositório central dá acesso por "dot notation" (`config.get('app.name')`)
+ *    e permite sobrescrever em runtime (`config.set(...)`, útil em testes),
+ *    como o `config()` do Laravel — só que com tipos inferidos.
  *
  * @example
  * ```ts
  * import { defineConfig, config } from '@fluxstack/config'
  *
  * const appConfig = defineConfig({
- *   name: config.string('APP_NAME', 'MyApp', true),
+ *   name: config.string('APP_NAME', 'MyApp'),
  *   port: config.number('PORT', 3000),
- *   env: config.enum('NODE_ENV', ['development', 'production', 'test'] as const, 'development', true)
+ *   env: config.enum('NODE_ENV', ['development', 'production', 'test'] as const, 'development'),
+ *   secret: config.string('APP_SECRET', undefined, true),   // obrigatório
  * })
  *
- * // Access with full type safety
- * appConfig.name   // string
- * appConfig.port   // number
- * appConfig.env    // "development" | "production" | "test"
+ * appConfig.port   // number   (tem default → nunca undefined)
+ * appConfig.secret // string   (obrigatório → nunca undefined)
  * ```
  */
 
-import { env } from './env'
+import { readEnv } from './env'
+import { FALSE_VALUES, TRUE_VALUES, isPlainRecord, parseBoolean, parseJsonObject, parseList, parseNumber } from './parse'
+import { isSensitiveName, redact } from './redact'
 
-/**
- * Config field types
- */
+/** Tipos de campo */
 export type ConfigFieldType = 'string' | 'number' | 'boolean' | 'array' | 'object' | 'enum'
 
-/**
- * Config field definition
- */
+/** Definição de um campo de config */
 export interface ConfigField<T = unknown> {
-  /** Field type */
+  /** Tipo do campo (define a conversão do valor vindo do ambiente) */
   type: ConfigFieldType
-
-  /** Environment variable name */
+  /** Nome da variável de ambiente */
   env?: string
-
-  /** Default value */
+  /** Valor padrão */
   default?: T
-
-  /** Is field required? */
+  /** Obrigatório: sem valor no ambiente nem default → erro no boot */
   required?: boolean
-
-  /** Custom validation function (method syntax for bivariant assignability) */
+  /** Validação customizada: `true` ok, `false` ou mensagem = erro (método → bivariante) */
   validate?(value: T): boolean | string
-
-  /** For enum type: allowed values */
+  /** Para `enum`: valores permitidos */
   values?: readonly T[]
-
-  /** Field description (for documentation) */
+  /** Descrição (documentação) */
   description?: string
-
-  /** Custom transformer function */
+  /** Transformação customizada, aplicada antes da conversão de tipo */
   transform?: (value: unknown) => T
+  /**
+   * Valor sensível: nunca aparece em mensagens de erro. Automático quando o nome
+   * da variável contém SECRET, TOKEN, PASSWORD, PASS, KEY, PRIVATE ou CREDENTIAL.
+   * Nos demais campos, só a credencial embutida em URL é escondida.
+   */
+  sensitive?: boolean
 }
 
-/**
- * Config schema definition
- */
+/** Campo que sempre terá valor (tem default ou é obrigatório). */
+export type ValuedField<T> = ConfigField<T> & ({ default: T } | { required: true })
+
+/** Schema de config */
 export type ConfigSchema = Record<string, ConfigField>
 
-/**
- * Infer TypeScript type from config schema
- */
-export type InferConfig<T extends ConfigSchema> = {
-  [K in keyof T]: T[K]['default'] extends infer D
-    ? D extends undefined
-      ? T[K]['required'] extends true
-        ? InferFieldType<T[K]>
-        : InferFieldType<T[K]> | undefined
-      : InferFieldType<T[K]>
-    : InferFieldType<T[K]>
-}
+/** Alarga literais inferidos por parâmetros `const` (3000 → number, readonly ['x'] → string[]). */
+type Widen<T> =
+  T extends string ? string :
+  T extends number ? number :
+  T extends boolean ? boolean :
+  T extends readonly string[] ? string[] :
+  T
+
+/** Tipo pelo `type` declarado (campos sem genérico, ex. objetos literais sem default). */
+type ByDeclaredType<F> =
+  F extends { type: 'string' } ? string :
+  F extends { type: 'number' } ? number :
+  F extends { type: 'boolean' } ? boolean :
+  F extends { type: 'array' } ? string[] :
+  F extends { type: 'object' } ? Record<string, unknown> :
+  unknown
 
 /**
- * Infer field type from field definition
- * Uses the generic T from ConfigField<T> for better type inference
+ * Tipo do valor de um campo:
+ *  1. enum → união de `values` (literal, sem precisar de `as const`);
+ *  2. genérico do campo (helper ou default), com literais alargados;
+ *  3. sem genérico → pelo `type` declarado.
  */
 type InferFieldType<F> =
+  F extends { values: readonly (infer U)[] } ? U :
   F extends ConfigField<infer T>
-    ? T extends undefined
-      ? (
-        F extends { type: 'string' } ? string :
-        F extends { type: 'number' } ? number :
-        F extends { type: 'boolean' } ? boolean :
-        F extends { type: 'array' } ? string[] :
-        F extends { type: 'object' } ? Record<string, unknown> :
-        F extends { type: 'enum'; values: readonly (infer U)[] } ? U :
-        unknown
-      )
-      : T
+    ? unknown extends T ? ByDeclaredType<F> : Widen<T>
     : unknown
 
+/** O campo sempre terá valor? (default definido OU required: true) — sem distribuir unions. */
+type FieldHasValue<F> =
+  F extends { required: true } ? true :
+  F extends { default: infer D } ? ([D] extends [undefined] ? false : true) :
+  false
+
 /**
- * Validation error
+ * Infere o tipo do objeto de config a partir do schema.
+ * Campos com default ou obrigatórios nunca são `undefined`.
  */
+export type InferConfig<T extends ConfigSchema> = {
+  [K in keyof T]: FieldHasValue<T[K]> extends true
+    ? InferFieldType<T[K]>
+    : InferFieldType<T[K]> | undefined
+}
+
+/** Erro de validação */
 export interface ValidationError {
   field: string
   message: string
   value?: unknown
 }
 
-/**
- * Config validation result
- */
+/** Resultado de validação */
 export interface ValidationResult {
   valid: boolean
   errors: ValidationError[]
   warnings?: string[]
 }
 
-/**
- * Cast value to specific type
- */
-function castValue(value: unknown, type: ConfigFieldType): unknown {
-  if (value === undefined || value === null) {
-    return undefined
-  }
-
-  switch (type) {
-    case 'string':
-      return String(value)
-
-    case 'number': {
-      const num = Number(value)
-      return isNaN(num) ? undefined : num
-    }
-
-    case 'boolean':
-      if (typeof value === 'boolean') return value
-      if (typeof value === 'string') {
-        if (['true', '1', 'yes', 'on'].includes(value.toLowerCase())) return true
-        if (['false', '0', 'no', 'off', ''].includes(value.toLowerCase())) return false
-      }
-      return Boolean(value)
-
-    case 'array':
-      if (Array.isArray(value)) return value
-      if (typeof value === 'string') {
-        return value.split(',').map(v => v.trim()).filter(Boolean)
-      }
-      return [value]
-
-    case 'object':
-      if (typeof value === 'object' && value !== null) return value
-      if (typeof value === 'string') {
-        try {
-          return JSON.parse(value)
-        } catch {
-          return {}
-        }
-      }
-      return {}
-
-    case 'enum':
-      return value
-
-    default:
-      return value
+/** Erro de configuração: carrega a lista completa de problemas. */
+export class ConfigValidationError extends Error {
+  constructor(public readonly errors: ValidationError[]) {
+    super(
+      `Configuration validation failed:\n${errors.map(formatError).join('\n')}\n\n` +
+      `Please check your environment variables or configuration.`,
+    )
+    this.name = 'ConfigValidationError'
   }
 }
 
+function formatError(e: ValidationError): string {
+  return `  - ${e.message}${e.value !== undefined ? ` (got: ${JSON.stringify(e.value)})` : ''}`
+}
+
+function isSensitive(field: ConfigField): boolean {
+  return field.sensitive === true || (!!field.env && isSensitiveName(field.env))
+}
+
 /**
- * Validate config value
+ * Cópia de arrays e objetos literais do default. Sem isso, todas as configs do
+ * mesmo schema (e cada `reload`) dividiriam o mesmo array. Instâncias de classe
+ * e funções seguem por referência.
  */
-function validateField(
-  fieldName: string,
-  value: unknown,
-  field: ConfigField
-): ValidationError | null {
-  // Check required
+function cloneDefault(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(cloneDefault)
+  if (isPlainRecord(value) && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneDefault(item)]))
+  }
+  return value
+}
+
+type CastResult = { ok: true; value: unknown } | { ok: false; reason: string }
+
+const BOOLEAN_HINT = `expected a boolean (${[...TRUE_VALUES, ...FALSE_VALUES].join('/')})`
+
+const ok = (value: unknown): CastResult => ({ ok: true, value })
+const fail = (reason: string): CastResult => ({ ok: false, reason })
+
+/**
+ * Converte o valor para o tipo do campo. Texto que não representa o tipo é
+ * ERRO (antes virava `undefined`/`{}` em silêncio e o default se perdia).
+ * Valores já tipados (defaults declarados no schema) passam direto.
+ */
+function castValue(value: unknown, type: ConfigFieldType): CastResult {
+  switch (type) {
+    case 'string':
+      return ok(String(value))
+    case 'number': {
+      if (typeof value === 'number') return Number.isFinite(value) ? ok(value) : fail('expected a finite number')
+      const num = parseNumber(String(value))
+      return num === undefined ? fail('expected a number') : ok(num)
+    }
+    case 'boolean': {
+      if (typeof value === 'boolean') return ok(value)
+      const bool = parseBoolean(String(value))
+      return bool === undefined ? fail(BOOLEAN_HINT) : ok(bool)
+    }
+    case 'array':
+      if (Array.isArray(value)) return ok(value)
+      return ok(typeof value === 'string' ? parseList(value) : [value])
+    case 'object': {
+      if (isPlainRecord(value)) return ok(value)
+      const obj = typeof value === 'string' ? parseJsonObject(value) : undefined
+      return obj === undefined ? fail('expected a JSON object') : ok(obj)
+    }
+    case 'enum':
+      return ok(value)
+  }
+}
+
+/** Valida um valor já convertido. */
+function validateField(fieldName: string, value: unknown, field: ConfigField): ValidationError | null {
+  const shown = redact(value, isSensitive(field))
+
   if (field.required && (value === undefined || value === null || value === '')) {
     return {
       field: fieldName,
-      message: `Field '${fieldName}' is required but not provided`
+      message: field.env
+        ? `Field '${fieldName}' is required: set ${field.env}`
+        : `Field '${fieldName}' is required but not provided`,
     }
   }
 
-  // Skip validation if value is undefined and not required
-  if (value === undefined && !field.required) {
-    return null
-  }
+  if (value === undefined) return null
 
-  // Check enum values
-  if (field.type === 'enum' && field.values) {
-    if (!field.values.includes(value)) {
-      return {
-        field: fieldName,
-        message: `Field '${fieldName}' must be one of: ${field.values.join(', ')}`,
-        value
-      }
+  if (field.type === 'enum' && field.values && !field.values.includes(value)) {
+    return {
+      field: fieldName,
+      message: `Field '${fieldName}' must be one of: ${field.values.join(', ')}`,
+      value: shown,
     }
   }
 
-  // Custom validation
   if (field.validate) {
     const result = field.validate(value)
-    if (result === false) {
-      return {
-        field: fieldName,
-        message: `Field '${fieldName}' failed validation`,
-        value
-      }
-    }
-    if (typeof result === 'string') {
-      return {
-        field: fieldName,
-        message: result,
-        value
-      }
-    }
+    if (result === false) return { field: fieldName, message: `Field '${fieldName}' failed validation`, value: shown }
+    if (typeof result === 'string') return { field: fieldName, message: result, value: shown }
   }
 
   return null
 }
 
 /**
- * Reactive config instance that can reload in runtime
+ * Carrega um schema sem lançar: devolve valores e a lista de erros.
+ * `prefix` qualifica o nome do campo nas mensagens (ex.: 'server.port').
  */
-export class ReactiveConfig<T extends ConfigSchema> {
+function loadSchema(schema: ConfigSchema, prefix = ''): { values: Record<string, unknown>; errors: ValidationError[] } {
+  const values: Record<string, unknown> = {}
+  const errors: ValidationError[] = []
+  const env = readEnv()
+
+  for (const [key, field] of Object.entries(schema)) {
+    const fieldName = prefix ? `${prefix}.${key}` : key
+    const sensitive = isSensitive(field)
+    let value: unknown
+    let fromEnv = false
+
+    // 1. Ambiente (vazio conta como "não definido", como no Laravel com default)
+    if (field.env) {
+      const raw = env[field.env]
+      if (raw !== undefined && raw !== '') {
+        value = raw
+        fromEnv = true
+      }
+    }
+
+    // 2. Default
+    if (value === undefined) value = cloneDefault(field.default)
+
+    // 3. Transform customizado
+    if (value !== undefined && field.transform) {
+      try {
+        value = field.transform(value)
+      } catch (error) {
+        // A mensagem costuma citar o valor (ex.: JSON.parse)
+        const detail = sensitive ? '' : `: ${redact(error instanceof Error ? error.message : String(error), false)}`
+        errors.push({ field: fieldName, message: `Field '${fieldName}': transform failed${detail}` })
+        continue
+      }
+    }
+
+    // 4. Conversão de tipo — valor inválido é erro, não `undefined`
+    if (value !== undefined && value !== null) {
+      const cast = castValue(value, field.type)
+      if (!cast.ok) {
+        const origin = fromEnv && field.env ? ` (from ${field.env})` : ''
+        errors.push({ field: fieldName, message: `Field '${fieldName}'${origin}: ${cast.reason}`, value: redact(value, sensitive) })
+        continue
+      }
+      value = cast.value
+    } else {
+      value = undefined
+    }
+
+    // 5. Validação
+    const error = validateField(fieldName, value, field)
+    if (error) {
+      errors.push(error)
+      continue
+    }
+
+    values[key] = value
+  }
+
+  return { values, errors }
+}
+
+/**
+ * Fronteira de tipos: o objeto foi montado em runtime a partir do schema e cada
+ * campo já foi convertido e validado por `loadSchema`. O TypeScript não consegue
+ * provar essa correspondência sozinho — este é o ÚNICO ponto que afirma o tipo.
+ */
+function asValidated<V>(values: Record<string, unknown>): V {
+  return values as V
+}
+
+/** Config que pode ser recarregada em runtime */
+export class ReactiveConfig<const T extends ConfigSchema> {
   private schema: T
   private config: InferConfig<T>
   private watchers: Array<(config: InferConfig<T>) => void> = []
@@ -234,267 +312,149 @@ export class ReactiveConfig<T extends ConfigSchema> {
     this.config = this.loadConfig()
   }
 
-  /**
-   * Load config from environment
-   */
   private loadConfig(): InferConfig<T> {
-    const config: Record<string, unknown> = {}
-    const errors: ValidationError[] = []
-
-    for (const [fieldName, field] of Object.entries(this.schema)) {
-      let value: unknown
-
-      // 1. Try to get from environment variable
-      if (field.env) {
-        const envValue = env.has(field.env) ? env.all()[field.env] : undefined
-        if (envValue !== undefined && envValue !== '') {
-          value = envValue
-        }
-      }
-
-      // 2. Use default value if not found in env
-      if (value === undefined) {
-        value = field.default
-      }
-
-      // 3. Apply custom transform if provided
-      if (value !== undefined && field.transform) {
-        try {
-          value = field.transform(value)
-        } catch (error) {
-          errors.push({
-            field: fieldName,
-            message: `Transform failed: ${error}`
-          })
-          continue
-        }
-      }
-
-      // 4. Cast to correct type
-      if (value !== undefined) {
-        value = castValue(value, field.type)
-      }
-
-      // 5. Validate
-      const validationError = validateField(fieldName, value, field)
-      if (validationError) {
-        errors.push(validationError)
-        continue
-      }
-
-      // 6. Set value
-      config[fieldName] = value
-    }
-
-    // Throw error if validation failed
-    if (errors.length > 0) {
-      const errorMessage = errors
-        .map(e => `  - ${e.message}${e.value !== undefined ? ` (got: ${JSON.stringify(e.value)})` : ''}`)
-        .join('\n')
-
-      throw new Error(
-        `Configuration validation failed:\n${errorMessage}\n\n` +
-        `Please check your environment variables or configuration.`
-      )
-    }
-
-    return config as InferConfig<T>
+    const { values, errors } = loadSchema(this.schema)
+    if (errors.length > 0) throw new ConfigValidationError(errors)
+    return asValidated<InferConfig<T>>(values)
   }
 
-  /**
-   * Get current config values
-   */
+  /** Valores atuais */
   get values(): InferConfig<T> {
     return this.config
   }
 
-  /**
-   * Reload config from environment (runtime reload)
-   */
+  /** Recarrega do ambiente. Se falhar, mantém a config anterior e lança. */
   reload(): InferConfig<T> {
-    // Clear env cache to get fresh values
-    env.clearCache()
-
-    // Reload config
     const newConfig = this.loadConfig()
     this.config = newConfig
-
-    // Notify watchers
-    this.watchers.forEach(watcher => watcher(newConfig))
-
+    for (const watcher of this.watchers) watcher(newConfig)
     return newConfig
   }
 
-  /**
-   * Watch for config changes (called after reload)
-   */
+  /** Observa recargas. Retorna a função para parar de observar. */
   watch(callback: (config: InferConfig<T>) => void): () => void {
     this.watchers.push(callback)
-
-    // Return unwatch function
     return () => {
       const index = this.watchers.indexOf(callback)
-      if (index > -1) {
-        this.watchers.splice(index, 1)
-      }
+      if (index > -1) this.watchers.splice(index, 1)
     }
   }
 
-  /**
-   * Get specific field value with runtime lookup
-   */
   get<K extends keyof InferConfig<T>>(key: K): InferConfig<T>[K] {
     return this.config[key]
   }
 
-  /**
-   * Check if field exists
-   */
   has<K extends keyof InferConfig<T>>(key: K): boolean {
     return this.config[key] !== undefined
   }
 }
 
-/**
- * Define and load configuration from schema
- */
-export function defineConfig<T extends ConfigSchema>(schema: T): InferConfig<T> {
-  const reactive = new ReactiveConfig(schema)
-  return reactive.values as InferConfig<T>
+/** Define e carrega uma config a partir do schema (lança se inválida). */
+export function defineConfig<const T extends ConfigSchema>(schema: T): InferConfig<T> {
+  return new ReactiveConfig(schema).values
 }
 
-/**
- * Define reactive configuration (can be reloaded in runtime)
- */
-export function defineReactiveConfig<T extends ConfigSchema>(schema: T): ReactiveConfig<T> {
+/** Config recarregável em runtime */
+export function defineReactiveConfig<const T extends ConfigSchema>(schema: T): ReactiveConfig<T> {
   return new ReactiveConfig(schema)
 }
 
-/**
- * Validate configuration without throwing
- */
-export function validateConfig<T extends ConfigSchema>(
-  schema: T,
-  values: Partial<InferConfig<T>>
-): ValidationResult {
+/** Valida valores contra um schema sem lançar. */
+export function validateConfig<T extends ConfigSchema>(schema: T, values: Partial<InferConfig<T>>): ValidationResult {
   const errors: ValidationError[] = []
-
+  const given = new Map<string, unknown>(Object.entries(values))
   for (const [fieldName, field] of Object.entries(schema)) {
-    const value = (values as Record<string, unknown>)[fieldName]
-    const error = validateField(fieldName, value, field)
-    if (error) {
-      errors.push(error)
-    }
+    const error = validateField(fieldName, given.get(fieldName), field)
+    if (error) errors.push(error)
   }
-
-  return {
-    valid: errors.length === 0,
-    errors
-  }
+  return { valid: errors.length === 0, errors }
 }
 
-/**
- * Extend an existing config schema with additional fields or overridden defaults.
- * Returns a new schema (does not mutate the original).
- *
- * @example
- * ```ts
- * // Plugin defines base schema
- * const baseSchema = {
- *   name: config.string('APP_NAME', 'FluxStack'),
- *   port: config.number('PORT', 3000),
- * }
- *
- * // App extends with extra fields and overrides defaults
- * const appConfig = defineConfig(extendConfig(baseSchema, {
- *   name: config.string('APP_NAME', 'MyApp'),      // override default
- *   debug: config.boolean('DEBUG', false),           // new field
- * }))
- * ```
- */
-export function extendConfig<
-  TBase extends ConfigSchema,
-  TExt extends ConfigSchema,
->(base: TBase, extension: TExt): TBase & TExt {
+/** Estende um schema (novos campos ou defaults sobrescritos). Não muta o original. */
+export function extendConfig<const TBase extends ConfigSchema, const TExt extends ConfigSchema>(
+  base: TBase,
+  extension: TExt,
+): Omit<TBase, keyof TExt> & TExt {
   return { ...base, ...extension }
 }
 
 /**
- * Create nested config schema (for grouping)
+ * Carrega vários grupos de uma vez. Os erros de TODOS os grupos são reunidos
+ * numa única exceção (antes só o primeiro grupo com erro aparecia).
  */
-export function defineNestedConfig<T extends Record<string, ConfigSchema>>(
-  schemas: T
+export function defineNestedConfig<const T extends Record<string, ConfigSchema>>(
+  schemas: T,
 ): { [K in keyof T]: InferConfig<T[K]> } {
-  const config: Record<string, unknown> = {}
-
-  for (const [groupName, schema] of Object.entries(schemas)) {
-    config[groupName] = defineConfig(schema)
+  const result: Record<string, unknown> = {}
+  const errors: ValidationError[] = []
+  for (const [group, schema] of Object.entries(schemas)) {
+    const loaded = loadSchema(schema, group)
+    result[group] = loaded.values
+    errors.push(...loaded.errors)
   }
-
-  return config as { [K in keyof T]: InferConfig<T[K]> }
+  if (errors.length > 0) throw new ConfigValidationError(errors)
+  return asValidated<{ [K in keyof T]: InferConfig<T[K]> }>(result)
 }
 
-/**
- * Helper to create env field quickly
- */
-export function envString(envVar: string, defaultValue?: string, required = false): ConfigField<string> {
-  return {
-    type: 'string' as const,
-    env: envVar,
-    default: defaultValue,
-    required
-  }
+// ─────────────────────────────────────────────────────────────────────────────
+// Helpers — sobrecargas preservam se o campo tem default/é obrigatório, para o
+// tipo inferido não ter `| undefined` à toa.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Assinaturas de um helper de campo: com default/obrigatório → nunca undefined. */
+export interface FieldHelper<T> {
+  (envVar: string): ConfigField<T>
+  (envVar: string, defaultValue: T, required?: boolean): ValuedField<T>
+  (envVar: string, defaultValue: undefined, required: true): ValuedField<T>
+  (envVar: string, defaultValue?: T, required?: boolean): ConfigField<T>
 }
 
-export function envNumber(envVar: string, defaultValue?: number, required = false): ConfigField<number> {
-  return {
-    type: 'number' as const,
-    env: envVar,
-    default: defaultValue,
-    required
+/** Cria o helper de um tipo de campo (evita repetir as sobrecargas por tipo). */
+function fieldHelper<T>(type: ConfigFieldType): FieldHelper<T> {
+  function helper(envVar: string): ConfigField<T>
+  function helper(envVar: string, defaultValue: T, required?: boolean): ValuedField<T>
+  function helper(envVar: string, defaultValue: undefined, required: true): ValuedField<T>
+  function helper(envVar: string, defaultValue?: T, required?: boolean): ConfigField<T>
+  function helper(envVar: string, defaultValue?: T, required = false): ConfigField<T> {
+    return { type, env: envVar, default: defaultValue, required }
   }
+  return helper
 }
 
-export function envBoolean(envVar: string, defaultValue?: boolean, required = false): ConfigField<boolean> {
-  return {
-    type: 'boolean' as const,
-    env: envVar,
-    default: defaultValue,
-    required
-  }
+export const envString: FieldHelper<string> = fieldHelper<string>('string')
+export const envNumber: FieldHelper<number> = fieldHelper<number>('number')
+export const envBoolean: FieldHelper<boolean> = fieldHelper<boolean>('boolean')
+/** Lista separada por vírgula no ambiente. */
+export const envArray: FieldHelper<string[]> = fieldHelper<string[]>('array')
+
+/** Objeto JSON no ambiente; `T` descreve a forma esperada. */
+export function envObject<T extends Record<string, unknown> = Record<string, unknown>>(envVar: string): ConfigField<T>
+export function envObject<T extends Record<string, unknown> = Record<string, unknown>>(envVar: string, defaultValue: T, required?: boolean): ValuedField<T>
+export function envObject<T extends Record<string, unknown> = Record<string, unknown>>(envVar: string, defaultValue: undefined, required: true): ValuedField<T>
+export function envObject<T extends Record<string, unknown> = Record<string, unknown>>(envVar: string, defaultValue?: T, required?: boolean): ConfigField<T>
+export function envObject<T extends Record<string, unknown>>(envVar: string, defaultValue?: T, required = false): ConfigField<T> {
+  return { type: 'object', env: envVar, default: defaultValue, required }
 }
 
-export function envArray(envVar: string, defaultValue?: string[], required = false): ConfigField<string[]> {
-  return {
-    type: 'array' as const,
-    env: envVar,
-    default: defaultValue,
-    required
-  }
-}
-
-export function envEnum<T extends readonly string[]>(
+export function envEnum<const T extends readonly string[]>(envVar: string, values: T): ConfigField<T[number]> & { values: T }
+export function envEnum<const T extends readonly string[]>(envVar: string, values: T, defaultValue: T[number], required?: boolean): ValuedField<T[number]> & { values: T }
+export function envEnum<const T extends readonly string[]>(envVar: string, values: T, defaultValue: undefined, required: true): ValuedField<T[number]> & { values: T }
+export function envEnum<const T extends readonly string[]>(envVar: string, values: T, defaultValue?: T[number], required?: boolean): ConfigField<T[number]> & { values: T }
+export function envEnum<const T extends readonly string[]>(
   envVar: string,
   values: T,
   defaultValue?: T[number],
-  required = false
-): ConfigField<T[number]> {
-  return {
-    type: 'enum' as const,
-    env: envVar,
-    values,
-    default: defaultValue,
-    required
-  }
+  required = false,
+): ConfigField<T[number]> & { values: T } {
+  return { type: 'enum', env: envVar, values, default: defaultValue, required }
 }
 
-/**
- * Export shorthand helpers
- */
+/** Atalhos: `config.string(...)`, `config.number(...)` etc. */
 export const config = {
   string: envString,
   number: envNumber,
   boolean: envBoolean,
   array: envArray,
-  enum: envEnum
+  object: envObject,
+  enum: envEnum,
 }

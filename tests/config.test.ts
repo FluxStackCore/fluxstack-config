@@ -261,7 +261,7 @@ describe('@fluxstack/config', () => {
         name: config.string('__TEST_VALIDATE', 'ok', true),
       }
 
-      const result = validateConfig(schema, { name: 'hello' } as any)
+      const result = validateConfig(schema, { name: 'hello' })
       expect(result.valid).toBe(true)
       expect(result.errors).toHaveLength(0)
     })
@@ -271,7 +271,7 @@ describe('@fluxstack/config', () => {
         secret: config.string('__TEST_VALIDATE_REQ', undefined, true),
       }
 
-      const result = validateConfig(schema, {} as any)
+      const result = validateConfig(schema, {})
       expect(result.valid).toBe(false)
       expect(result.errors).toHaveLength(1)
       expect(result.errors[0].field).toBe('secret')

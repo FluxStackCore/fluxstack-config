@@ -31,7 +31,9 @@ export {
   envNumber,
   envBoolean,
   envArray,
+  envObject,
   envEnum,
+  ConfigValidationError,
 } from './config-schema'
 
 export type {
@@ -41,7 +43,13 @@ export type {
   InferConfig,
   ValidationError,
   ValidationResult,
+  ValuedField,
 } from './config-schema'
 
+// Repositório central (o `config('app.name')` do Laravel)
+export { createConfigRepository } from './repository'
+export type { ConfigRepository, ConfigPath, ConfigPathValue } from './repository'
+
 // Environment variable loader
-export { env, createNamespace } from './env'
+export { env, createNamespace, loadEnvFile, parseEnvFile } from './env'
+export type { LoadEnvFileOptions } from './env'

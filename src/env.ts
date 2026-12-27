@@ -1,222 +1,234 @@
 /**
- * @fluxstack/config — Environment Variable Loader
+ * @fluxstack/config — Variáveis de ambiente
  *
- * Standalone environment variable loader with:
- * - Automatic type casting
- * - Build-safe dynamic access (prevents Bun inlining)
- * - Simple, intuitive API
- * - TypeScript type inference
+ * Como o `env()` do Laravel: deve ser usado DENTRO dos arquivos de config.
+ * O resto do app lê a config já validada, não o ambiente.
+ *
+ * - Leitura dinâmica (Bun.env → process.env): evita que o bundler "congele"
+ *   valores de ambiente no build.
+ * - Sem cache: cada leitura reflete o ambiente atual.
+ * - `loadEnvFile()` carrega um `.env` em runtimes que não fazem isso sozinhos
+ *   (Node); no Bun o `.env` já é carregado automaticamente.
  *
  * @example
  * ```ts
  * import { env } from '@fluxstack/config'
  *
- * const port = env.get('PORT', 3000)        // number
- * const debug = env.get('DEBUG', false)      // boolean
- * const tags = env.get('TAGS', ['api'])      // string[]
+ * env.get('PORT', 3000)     // number
+ * env.get('DEBUG', false)   // boolean
+ * env.get('TAGS', ['api'])  // string[]
+ * env.get('NAME')           // string | undefined
  * ```
  */
 
+import { isPlainRecord, parseBoolean, parseJsonObject, parseList, parseNumber } from './parse'
+import { isSensitiveName, redact } from './redact'
+
+type EnvRecord = Record<string, string | undefined>
+
+/** O que este módulo lê do escopo global (Bun e/ou Node). */
+interface EnvHost {
+  Bun?: { env?: EnvRecord }
+  process?: { env?: EnvRecord }
+}
+
+/** `globalThis` visto só pelas propriedades usadas — atribuição, sem cast. */
+const host: EnvHost = globalThis
+
+/** Lê o ambiente atual (Bun.env, senão process.env). */
+export function readEnv(): EnvRecord {
+  return host.Bun?.env ?? host.process?.env ?? {}
+}
+
+/** Valor bruto não vazio, ou undefined. */
+function raw(key: string): string | undefined {
+  const value = readEnv()[key]
+  return value === undefined || value === '' ? undefined : value
+}
+
+/** Leitor tipado: o tipo do retorno segue o tipo do default. */
+export interface EnvGetter {
+  (key: string): string | undefined
+  (key: string, defaultValue: string): string
+  (key: string, defaultValue: number): number
+  (key: string, defaultValue: boolean): boolean
+  (key: string, defaultValue: string[]): string[]
+  (key: string, defaultValue: Record<string, unknown>): Record<string, unknown>
+  /** Assinatura da 1.0: `env.get<string>('X')` ou default de tipo união. */
+  <T>(key: string, defaultValue?: T): T
+}
+
+/** Cria um leitor para um prefixo ('' = sem prefixo). Inválido → default. */
+function createGetter(prefix: string): EnvGetter {
+  function get(key: string): string | undefined
+  function get(key: string, defaultValue: string): string
+  function get(key: string, defaultValue: number): number
+  function get(key: string, defaultValue: boolean): boolean
+  function get(key: string, defaultValue: string[]): string[]
+  function get(key: string, defaultValue: Record<string, unknown>): Record<string, unknown>
+  function get<T>(key: string, defaultValue?: T): T
+  function get(key: string, defaultValue?: unknown): unknown {
+    const value = raw(prefix + key)
+    if (value === undefined) return defaultValue
+    if (typeof defaultValue === 'number') return parseNumber(value) ?? defaultValue
+    if (typeof defaultValue === 'boolean') return parseBoolean(value) ?? defaultValue
+    if (Array.isArray(defaultValue)) return parseList(value)
+    if (isPlainRecord(defaultValue)) return parseJsonObject(value) ?? defaultValue
+    return value
+  }
+  return get
+}
+
+/** Aspa que fecha o valor: não escapada e seguida só de espaços ou `# comentário`. */
+function closingQuote(text: string, quote: string): number {
+  for (let i = text.indexOf(quote); i !== -1; i = text.indexOf(quote, i + 1)) {
+    const escaped = quote === '"' && text[i - 1] === '\\'
+    if (!escaped && /^\s*(#.*)?$/.test(text.slice(i + 1))) return i
+  }
+  return -1
+}
+
 /**
- * Smart environment loader with dynamic access
- * Uses Bun.env (runtime) -> process.env (fallback)
+ * Lê um valor que começa com aspas. `lines` são as linhas restantes, a primeira
+ * já sem o `KEY=` nem a aspa inicial. Devolve undefined se as aspas não fecham.
  */
-class EnvLoader {
-  private cache = new Map<string, unknown>()
-  private accessor: () => Record<string, string | undefined>
+function readQuoted(lines: string[], quote: string): { value: string; used: number } | undefined {
+  const [first = ''] = lines
+  const end = closingQuote(first, quote)
+  if (end !== -1) return { value: first.slice(0, end), used: 1 }
+  // `"C:\dir\"`: a barra é do valor, não um escape
+  if (first.endsWith(quote)) return { value: first.slice(0, -1), used: 1 }
 
-  constructor() {
-    this.accessor = this.createAccessor()
+  // Várias linhas (chave PEM, JSON). A primeira aspa encontrada tem que fechar
+  // o valor; senão ela é de outra variável e a inicial ficou aberta por engano.
+  for (let n = 1; n < lines.length; n++) {
+    const line = (lines[n] ?? '').trimEnd()
+    const firstQuote = line.search(quote === '"' ? /(?<!\\)"/ : /'/)
+    if (firstQuote === -1) continue
+    const close = closingQuote(line, quote)
+    if (close !== firstQuote) return undefined
+    return { value: [...lines.slice(0, n), line.slice(0, close)].join('\n'), used: n + 1 }
   }
+  return undefined
+}
 
-  /**
-   * Create dynamic accessor to prevent build-time inlining
-   */
-  private createAccessor(): () => Record<string, string | undefined> {
-    const global = globalThis as unknown as Record<string, Record<string, unknown> | undefined>
-
-    return () => {
-      // Try Bun.env first (most reliable in Bun)
-      const bun = global['Bun'] as Record<string, unknown> | undefined
-      if (bun?.['env']) {
-        return bun['env'] as Record<string, string | undefined>
-      }
-
-      // Fallback to process.env
-      const proc = global['process'] as Record<string, unknown> | undefined
-      if (proc?.['env']) {
-        return proc['env'] as Record<string, string | undefined>
-      }
-
-      return {}
+/**
+ * Faz o parse de um conteúdo no formato `.env`: KEY=valor, `export`, comentários
+ * e aspas (com comentário depois delas e valor em várias linhas).
+ */
+export function parseEnvFile(content: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const lines = content.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] ?? '').trim()
+    if (!line || line.startsWith('#')) continue
+    const assignment = line.startsWith('export ') ? line.slice(7).trim() : line
+    const eq = assignment.indexOf('=')
+    if (eq <= 0) continue
+    const key = assignment.slice(0, eq).trim()
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key)) continue
+    let value = assignment.slice(eq + 1).trim()
+    const quote = value[0]
+    const quoted = quote === '"' || quote === "'" ? readQuoted([value.slice(1), ...lines.slice(i + 1)], quote) : undefined
+    if (quoted) {
+      value = quoted.value
+      if (quote === '"') value = value.replace(/\\n/g, '\n').replace(/\\"/g, '"')
+      i += quoted.used - 1
+    } else {
+      // comentário no fim da linha só fora de aspas: `KEY=valor # nota`
+      const hash = value.search(/\s#/)
+      if (hash !== -1) value = value.slice(0, hash).trim()
     }
+    out[key] = value
   }
+  return out
+}
 
-  /**
-   * Get environment variable with automatic type casting
-   * Type is inferred from defaultValue
-   */
-  get<T>(key: string, defaultValue?: T): T {
-    // Check cache first
-    const cacheKey = `${key}:${typeof defaultValue}`
-    if (this.cache.has(cacheKey)) {
-      return this.cache.get(cacheKey) as T
-    }
+export interface LoadEnvFileOptions {
+  /** Caminho do arquivo. Default: '.env' no diretório atual. */
+  path?: string
+  /** Sobrescreve variáveis que já existem no ambiente. Default: false (o ambiente real vence). */
+  override?: boolean
+}
 
-    const env = this.accessor()
-    const value = env[key]
-
-    if (!value || value === '') {
-      this.cache.set(cacheKey, defaultValue as T)
-      return defaultValue as T
-    }
-
-    // Auto-detect type from defaultValue
-    let result: unknown = value
-
-    if (typeof defaultValue === 'number') {
-      const parsed = Number(value)
-      result = isNaN(parsed) ? defaultValue : parsed
-    } else if (typeof defaultValue === 'boolean') {
-      result = ['true', '1', 'yes', 'on'].includes(value.toLowerCase())
-    } else if (Array.isArray(defaultValue)) {
-      result = value.split(',').map(v => v.trim()).filter(Boolean)
-    } else if (typeof defaultValue === 'object' && defaultValue !== null) {
-      try {
-        result = JSON.parse(value)
-      } catch {
-        result = defaultValue
-      }
-    }
-
-    this.cache.set(cacheKey, result)
-    return result as T
+/**
+ * Carrega um `.env` no `process.env` e retorna as chaves aplicadas.
+ * Arquivo inexistente não é erro (retorna []). Por padrão o ambiente real vence,
+ * como no dotenv do Laravel: variáveis do sistema/deploy não são sobrescritas.
+ */
+export async function loadEnvFile(options: LoadEnvFileOptions = {}): Promise<string[]> {
+  const target = host.process?.env
+  if (!target) return []
+  const { readFile } = await import('node:fs/promises')
+  let content: string
+  try {
+    content = await readFile(options.path ?? '.env', 'utf8')
+  } catch {
+    return []
   }
-
-  /**
-   * Check if environment variable exists and has a value
-   */
-  has(key: string): boolean {
-    const env = this.accessor()
-    const value = env[key]
-    return value !== undefined && value !== ''
+  const applied: string[] = []
+  for (const [key, value] of Object.entries(parseEnvFile(content))) {
+    if (!options.override && target[key] !== undefined) continue
+    target[key] = value
+    applied.push(key)
   }
+  return applied
+}
 
-  /**
-   * Get all environment variables
-   */
-  all(): Record<string, string> {
-    const env = this.accessor()
-    const result: Record<string, string> = {}
-
-    for (const [key, value] of Object.entries(env)) {
-      if (value !== undefined && value !== '') {
-        result[key] = value
-      }
-    }
-
-    return result
+/** Todas as variáveis não vazias, opcionalmente filtradas e sem o prefixo. */
+function collect(prefix: string): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [key, value] of Object.entries(readEnv())) {
+    if (value !== undefined && value !== '' && key.startsWith(prefix)) result[key.slice(prefix.length)] = value
   }
+  return result
+}
 
-  /**
-   * Require specific environment variables (throws if missing)
-   */
+/** API de variáveis de ambiente */
+export const env = {
+  /** Lê uma variável; o tipo segue o default. Ausente, vazia ou inválida → default. */
+  get: createGetter(''),
+
+  /** A variável existe e não está vazia? */
+  has: (key: string): boolean => raw(key) !== undefined,
+
+  /** Todas as variáveis definidas (não vazias). */
+  all: (): Record<string, string> => collect(''),
+
+  /** Lança se alguma das variáveis estiver ausente. */
   require(keys: string[]): void {
-    const missing = keys.filter(key => !this.has(key))
+    const missing = keys.filter(key => raw(key) === undefined)
     if (missing.length > 0) {
       throw new Error(
         `Missing required environment variables: ${missing.join(', ')}\n` +
-        `Please set them in your .env file or environment.`
+        `Please set them in your .env file or environment.`,
       )
     }
-  }
+  },
 
-  /**
-   * Validate environment variable value
-   */
+  /** Lança se a variável tiver valor fora da lista. */
   validate(key: string, validValues: string[]): void {
-    const value = this.get(key, '')
-    if (value && !validValues.includes(value)) {
-      throw new Error(
-        `Invalid value for ${key}: "${value}"\n` +
-        `Valid values are: ${validValues.join(', ')}`
-      )
+    const value = raw(key)
+    if (value !== undefined && !validValues.includes(value)) {
+      throw new Error(`Invalid value for ${key}: "${redact(value, isSensitiveName(key))}"\nValid values are: ${validValues.join(', ')}`)
     }
-  }
+  },
 
-  /**
-   * Clear cache (useful for testing)
-   */
-  clearCache(): void {
-    this.cache.clear()
-  }
-}
-
-// Singleton instance
-const loader = new EnvLoader()
-
-/**
- * Unified environment variables API
- */
-export const env = {
-  /**
-   * Get environment variable with smart type casting
-   * @example env.get('PORT', 3000) -> number
-   */
-  get: <T>(key: string, defaultValue?: T): T => loader.get(key, defaultValue),
-
-  /**
-   * Check if environment variable exists
-   */
-  has: (key: string): boolean => loader.has(key),
-
-  /**
-   * Get all environment variables
-   */
-  all: (): Record<string, string> => loader.all(),
-
-  /**
-   * Require environment variables (throws if missing)
-   */
-  require: (keys: string[]): void => loader.require(keys),
-
-  /**
-   * Validate environment variable value
-   */
-  validate: (key: string, validValues: string[]): void => loader.validate(key, validValues),
-
-  /**
-   * Clear cache (for testing)
-   */
-  clearCache: (): void => loader.clearCache(),
+  /** @deprecated Não há mais cache — cada leitura é do ambiente atual. Mantido por compatibilidade. */
+  clearCache(): void { /* no-op */ },
 }
 
 /**
- * Create namespaced environment access
+ * Acesso com prefixo.
  * @example
  * const db = createNamespace('DATABASE_')
- * db.get('URL') // reads DATABASE_URL
+ * db.get('URL') // lê DATABASE_URL
  */
 export function createNamespace(prefix: string) {
   return {
-    get: <T>(key: string, defaultValue?: T): T =>
-      env.get(`${prefix}${key}`, defaultValue),
-
-    has: (key: string): boolean =>
-      env.has(`${prefix}${key}`),
-
-    all: (): Record<string, string> => {
-      const allEnv = env.all()
-      const namespaced: Record<string, string> = {}
-
-      for (const [key, value] of Object.entries(allEnv)) {
-        if (key.startsWith(prefix)) {
-          namespaced[key.slice(prefix.length)] = value
-        }
-      }
-
-      return namespaced
-    }
+    get: createGetter(prefix),
+    has: (key: string): boolean => raw(prefix + key) !== undefined,
+    all: (): Record<string, string> => collect(prefix),
   }
 }
 

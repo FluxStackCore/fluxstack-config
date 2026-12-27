@@ -1,6 +1,6 @@
 {
   "name": "@fluxstack/config",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Declarative configuration system for FluxStack — schema-based, type-safe, with env var mapping and validation",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -15,15 +15,21 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsup",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "test:coverage": "vitest run --coverage --coverage.include=src",
+    "prepublishOnly": "bun run build"
   },
   "devDependencies": {
+    "@types/node": "^22",
+    "@vitest/coverage-v8": "^3",
     "tsup": "^8.0.0",
     "typescript": "^5.8.0",
     "vitest": "^3.0.0"
