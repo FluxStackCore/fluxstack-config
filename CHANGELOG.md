@@ -17,7 +17,9 @@ As mensagens de erro passaram para o português e cada erro ganhou um código es
   (got: "abc")` e `Field 'key' is required: set APP_KEY`. O cabeçalho é `Configuração inválida:`. Quem comparava o
   texto deve comparar `code`.
 - Quando o valor não veio do ambiente (padrão do schema, valor passado a `validateConfig`), a mensagem fala do campo
-  e não cita a variável.
+  e não cita a variável: `O campo 'mode' precisa ser um destes valores: a, b`. Campo obrigatório sem valor é outro
+  caso: ao carregar, a mensagem diz a variável a definir, mesmo com padrão vazio no schema; em `validateConfig`, que
+  não lê o ambiente, é `O campo 'name' é obrigatório e está sem valor`. O `env` do problema traz a variável nos dois.
 - Segredo sai como `[oculto]`, no lugar de `[redacted]`, no texto e em `value`.
 - `env.require` e `env.validate` lançam `ConfigValidationError`, com um problema por variável, e não mais um `Error`
   comum com texto próprio.

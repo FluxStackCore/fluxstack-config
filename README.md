@@ -120,7 +120,9 @@ try {
 | `VALIDATION_FAILED` | recusado pelo `validate` do campo |
 | `TRANSFORM_FAILED` | o `transform` do campo lançou |
 
-Se houver mais de uma cópia do pacote instalada (a do app e a de um plugin), `instanceof` falha entre elas; `error.code === 'CONFIG_INVALID'` vale para todas. `validateConfig` devolve a mesma lista sem lançar, e `env.require` e `env.validate` lançam o mesmo erro.
+Se houver mais de uma cópia do pacote instalada (a do app e a de um plugin), `instanceof` falha entre elas; `error.code === 'CONFIG_INVALID'` vale para todas. `env.require` e `env.validate` lançam o mesmo erro.
+
+`validateConfig(schema, valores)` devolve a mesma lista sem lançar. Como confere os valores que você passou, e não o ambiente, as mensagens falam do campo (`O campo 'name' é obrigatório e está sem valor`); a variável do campo continua em `env`.
 
 ## Recarregar sem reiniciar
 

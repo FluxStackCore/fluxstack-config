@@ -78,6 +78,18 @@ describe('mensagens em português', () => {
     ])
   })
 
+  it('campo obrigatório que fica sem valor ao carregar (padrão vazio, variável só com espaços): diz a variável a definir', () => {
+    setEnv('__PT_BRANCO', '   ')
+    const error = thrownBy(() => defineConfig({
+      vazio: config.string('__PT_UNSET', '', true),
+      branco: { ...config.string('__PT_BRANCO', undefined, true), transform: (v: unknown) => String(v).trim() },
+    }))
+    expect(error.errors.map(e => e.message)).toEqual([
+      "Falta a variável de ambiente __PT_UNSET (campo 'vazio')",
+      "Falta a variável de ambiente __PT_BRANCO (campo 'branco')",
+    ])
+  })
+
   it('nenhuma mensagem do pacote fica em inglês', () => {
     setEnv('__PT_SECRET_KEY', 'abc')
     const messages = [
@@ -136,9 +148,9 @@ describe('código estável', () => {
     }
     // @ts-expect-error 'c' não está na lista: é o valor errado que o teste quer
     const result = validateConfig(schema, { mode: 'c' })
+    // Os valores foram passados na chamada: nenhuma mensagem manda mexer no ambiente.
     expect(result.errors).toEqual([
-      { field: 'name', code: 'REQUIRED', env: '__PT_NAME', message: "Falta a variável de ambiente __PT_NAME (campo 'name')" },
-      // O valor foi passado na chamada, não veio da variável.
+      { field: 'name', code: 'REQUIRED', env: '__PT_NAME', message: "O campo 'name' é obrigatório e está sem valor" },
       { field: 'mode', code: 'NOT_ALLOWED', env: '__PT_MODE2', message: "O campo 'mode' precisa ser um destes valores: a, b", value: 'c' },
     ])
   })

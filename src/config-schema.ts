@@ -179,13 +179,20 @@ function problem(fieldName: string, field: ConfigField, code: ConfigErrorCode, m
 
 /**
  * Valida um valor já convertido. `origin` é a variável de onde o valor veio:
- * sem ela, a mensagem fala do campo.
+ * sem ela, a mensagem fala do campo. `wanted` é a variável a pedir quando o
+ * valor falta: só quem lê o ambiente a informa.
  */
-function validateField(fieldName: string, value: unknown, field: ConfigField, origin?: string): ValidationError | null {
+function validateField(
+  fieldName: string,
+  value: unknown,
+  field: ConfigField,
+  origin?: string,
+  wanted?: string,
+): ValidationError | null {
   const shown = redact(value, isSensitive(field))
 
   if (field.required && (value === undefined || value === null || value === '')) {
-    return problem(fieldName, field, 'REQUIRED', missingMessage(fieldName, field.env || undefined))
+    return problem(fieldName, field, 'REQUIRED', missingMessage(fieldName, wanted))
   }
 
   if (value === undefined) return null
@@ -259,7 +266,7 @@ function loadSchema(schema: ConfigSchema, prefix = ''): { values: Record<string,
     }
 
     // 5. Validação
-    const error = validateField(fieldName, value, field, origin)
+    const error = validateField(fieldName, value, field, origin, field.env || undefined)
     if (error) {
       errors.push(error)
       continue
@@ -338,7 +345,7 @@ export function defineReactiveConfig<const T extends ConfigSchema>(schema: T): R
   return new ReactiveConfig(schema)
 }
 
-/** Valida valores contra um schema sem lançar. */
+/** Valida valores contra um schema sem lançar. Não lê o ambiente: as mensagens falam do campo. */
 export function validateConfig<T extends ConfigSchema>(schema: T, values: Partial<InferConfig<T>>): ValidationResult {
   const errors: ValidationError[] = []
   const given = new Map<string, unknown>(Object.entries(values))
