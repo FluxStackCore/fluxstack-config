@@ -1,5 +1,28 @@
 # Changelog
 
+## Próxima versão
+
+As mensagens de erro passaram para o português e cada erro ganhou um código estável.
+
+### Adicionado
+- `ConfigValidationError.code` é sempre `'CONFIG_INVALID'`. Vale também entre cópias do pacote, onde `instanceof` falha.
+- Cada problema de `errors` leva `code` (`REQUIRED`, `INVALID_TYPE`, `NOT_ALLOWED`, `VALIDATION_FAILED` ou
+  `TRANSFORM_FAILED`) e, quando o campo tem variável, `env` com o nome dela. O tipo é `ConfigErrorCode`.
+  `validateConfig` devolve os mesmos códigos.
+
+### Mudado
+- **Mensagens em português, dizendo a variável e o que se espera dela:**
+  `PORT precisa ser um número (campo 'server.port'); valor recebido: "abc"` e
+  `Falta a variável de ambiente APP_KEY (campo 'key')`, no lugar de `Field 'port' (from PORT): expected a number
+  (got: "abc")` e `Field 'key' is required: set APP_KEY`. O cabeçalho é `Configuração inválida:`. Quem comparava o
+  texto deve comparar `code`.
+- Quando o valor não veio do ambiente (padrão do schema, valor passado a `validateConfig`), a mensagem fala do campo
+  e não cita a variável.
+- Segredo sai como `[oculto]`, no lugar de `[redacted]`, no texto e em `value`.
+- `env.require` e `env.validate` lançam `ConfigValidationError`, com um problema por variável, e não mais um `Error`
+  comum com texto próprio.
+- Tipos: quem monta um `ValidationError` à mão precisa informar `code`.
+
 ## 1.1.0 — 2026-12-27
 
 Revisão para voltar à ideia original (o `config/` do Laravel) e corrigir bugs.

@@ -27,6 +27,8 @@
  */
 
 import { readEnv } from './env'
+import { ConfigValidationError, expectation, missingMessage, oneOf, transformMessage } from './errors'
+import type { ConfigErrorCode, ValidationError, ValidationResult } from './errors'
 import { FALSE_VALUES, TRUE_VALUES, isPlainRecord, parseBoolean, parseJsonObject, parseList, parseNumber } from './parse'
 import { isSensitiveName, redact } from './redact'
 
@@ -110,35 +112,6 @@ export type InferConfig<T extends ConfigSchema> = {
     : InferFieldType<T[K]> | undefined
 }
 
-/** Erro de validação */
-export interface ValidationError {
-  field: string
-  message: string
-  value?: unknown
-}
-
-/** Resultado de validação */
-export interface ValidationResult {
-  valid: boolean
-  errors: ValidationError[]
-  warnings?: string[]
-}
-
-/** Erro de configuração: carrega a lista completa de problemas. */
-export class ConfigValidationError extends Error {
-  constructor(public readonly errors: ValidationError[]) {
-    super(
-      `Configuration validation failed:\n${errors.map(formatError).join('\n')}\n\n` +
-      `Please check your environment variables or configuration.`,
-    )
-    this.name = 'ConfigValidationError'
-  }
-}
-
-function formatError(e: ValidationError): string {
-  return `  - ${e.message}${e.value !== undefined ? ` (got: ${JSON.stringify(e.value)})` : ''}`
-}
-
 function isSensitive(field: ConfigField): boolean {
   return field.sensitive === true || (!!field.env && isSensitiveName(field.env))
 }
@@ -156,12 +129,16 @@ function cloneDefault(value: unknown): unknown {
   return value
 }
 
-type CastResult = { ok: true; value: unknown } | { ok: false; reason: string }
+/** `expected` completa a frase "precisa ser ...". */
+type CastResult = { ok: true; value: unknown } | { ok: false; expected: string }
 
-const BOOLEAN_HINT = `expected a boolean (${[...TRUE_VALUES, ...FALSE_VALUES].join('/')})`
+const FALSE_LIST = [...FALSE_VALUES]
+const BOOLEAN_PAIRS = [...TRUE_VALUES].map((yes, index) => `${yes}/${FALSE_LIST[index]}`)
+/** `um booleano: true/false, 1/0, yes/no ou on/off` */
+const BOOLEAN_HINT = `um booleano: ${BOOLEAN_PAIRS.slice(0, -1).join(', ')} ou ${BOOLEAN_PAIRS.at(-1)}`
 
 const ok = (value: unknown): CastResult => ({ ok: true, value })
-const fail = (reason: string): CastResult => ({ ok: false, reason })
+const fail = (expected: string): CastResult => ({ ok: false, expected })
 
 /**
  * Converte o valor para o tipo do campo. Texto que não representa o tipo é
@@ -173,9 +150,9 @@ function castValue(value: unknown, type: ConfigFieldType): CastResult {
     case 'string':
       return ok(String(value))
     case 'number': {
-      if (typeof value === 'number') return Number.isFinite(value) ? ok(value) : fail('expected a finite number')
+      if (typeof value === 'number') return Number.isFinite(value) ? ok(value) : fail('um número finito')
       const num = parseNumber(String(value))
-      return num === undefined ? fail('expected a number') : ok(num)
+      return num === undefined ? fail('um número') : ok(num)
     }
     case 'boolean': {
       if (typeof value === 'boolean') return ok(value)
@@ -188,40 +165,41 @@ function castValue(value: unknown, type: ConfigFieldType): CastResult {
     case 'object': {
       if (isPlainRecord(value)) return ok(value)
       const obj = typeof value === 'string' ? parseJsonObject(value) : undefined
-      return obj === undefined ? fail('expected a JSON object') : ok(obj)
+      return obj === undefined ? fail('um objeto JSON') : ok(obj)
     }
     case 'enum':
       return ok(value)
   }
 }
 
-/** Valida um valor já convertido. */
-function validateField(fieldName: string, value: unknown, field: ConfigField): ValidationError | null {
+/** Um problema do campo. A chave `env` só existe quando o campo tem variável. */
+function problem(fieldName: string, field: ConfigField, code: ConfigErrorCode, message: string): ValidationError {
+  return field.env ? { field: fieldName, code, env: field.env, message } : { field: fieldName, code, message }
+}
+
+/**
+ * Valida um valor já convertido. `origin` é a variável de onde o valor veio:
+ * sem ela, a mensagem fala do campo.
+ */
+function validateField(fieldName: string, value: unknown, field: ConfigField, origin?: string): ValidationError | null {
   const shown = redact(value, isSensitive(field))
 
   if (field.required && (value === undefined || value === null || value === '')) {
-    return {
-      field: fieldName,
-      message: field.env
-        ? `Field '${fieldName}' is required: set ${field.env}`
-        : `Field '${fieldName}' is required but not provided`,
-    }
+    return problem(fieldName, field, 'REQUIRED', missingMessage(fieldName, field.env || undefined))
   }
 
   if (value === undefined) return null
 
   if (field.type === 'enum' && field.values && !field.values.includes(value)) {
-    return {
-      field: fieldName,
-      message: `Field '${fieldName}' must be one of: ${field.values.join(', ')}`,
-      value: shown,
-    }
+    return { ...problem(fieldName, field, 'NOT_ALLOWED', expectation(fieldName, origin, oneOf(field.values))), value: shown }
   }
 
   if (field.validate) {
     const result = field.validate(value)
-    if (result === false) return { field: fieldName, message: `Field '${fieldName}' failed validation`, value: shown }
-    if (typeof result === 'string') return { field: fieldName, message: result, value: shown }
+    if (result === false) {
+      return { ...problem(fieldName, field, 'VALIDATION_FAILED', expectation(fieldName, origin, 'não passou na validação')), value: shown }
+    }
+    if (typeof result === 'string') return { ...problem(fieldName, field, 'VALIDATION_FAILED', result), value: shown }
   }
 
   return null
@@ -240,14 +218,15 @@ function loadSchema(schema: ConfigSchema, prefix = ''): { values: Record<string,
     const fieldName = prefix ? `${prefix}.${key}` : key
     const sensitive = isSensitive(field)
     let value: unknown
-    let fromEnv = false
+    /** A variável de onde o valor veio, se veio do ambiente. */
+    let origin: string | undefined
 
     // 1. Ambiente (vazio conta como "não definido", como no Laravel com default)
     if (field.env) {
       const raw = env[field.env]
       if (raw !== undefined && raw !== '') {
         value = raw
-        fromEnv = true
+        origin = field.env
       }
     }
 
@@ -261,7 +240,7 @@ function loadSchema(schema: ConfigSchema, prefix = ''): { values: Record<string,
       } catch (error) {
         // A mensagem costuma citar o valor (ex.: JSON.parse)
         const detail = sensitive ? '' : `: ${redact(error instanceof Error ? error.message : String(error), false)}`
-        errors.push({ field: fieldName, message: `Field '${fieldName}': transform failed${detail}` })
+        errors.push(problem(fieldName, field, 'TRANSFORM_FAILED', transformMessage(fieldName, origin, detail)))
         continue
       }
     }
@@ -270,8 +249,8 @@ function loadSchema(schema: ConfigSchema, prefix = ''): { values: Record<string,
     if (value !== undefined && value !== null) {
       const cast = castValue(value, field.type)
       if (!cast.ok) {
-        const origin = fromEnv && field.env ? ` (from ${field.env})` : ''
-        errors.push({ field: fieldName, message: `Field '${fieldName}'${origin}: ${cast.reason}`, value: redact(value, sensitive) })
+        const message = expectation(fieldName, origin, `precisa ser ${cast.expected}`)
+        errors.push({ ...problem(fieldName, field, 'INVALID_TYPE', message), value: redact(value, sensitive) })
         continue
       }
       value = cast.value
@@ -280,7 +259,7 @@ function loadSchema(schema: ConfigSchema, prefix = ''): { values: Record<string,
     }
 
     // 5. Validação
-    const error = validateField(fieldName, value, field)
+    const error = validateField(fieldName, value, field, origin)
     if (error) {
       errors.push(error)
       continue

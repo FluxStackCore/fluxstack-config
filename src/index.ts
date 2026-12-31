@@ -33,7 +33,6 @@ export {
   envArray,
   envObject,
   envEnum,
-  ConfigValidationError,
 } from './config-schema'
 
 export type {
@@ -41,10 +40,12 @@ export type {
   ConfigField,
   ConfigSchema,
   InferConfig,
-  ValidationError,
-  ValidationResult,
   ValuedField,
 } from './config-schema'
+
+// Erros: o texto é para pessoas, o `code` é para programas
+export { ConfigValidationError } from './errors'
+export type { ConfigErrorCode, ValidationError, ValidationResult } from './errors'
 
 // Repositório central (o `config('app.name')` do Laravel)
 export { createConfigRepository } from './repository'

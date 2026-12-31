@@ -5,10 +5,12 @@
 Configuração declarativa e tipada para TypeScript, no espírito da pasta `config/` do Laravel. Você declara cada valor uma vez, com tipo e padrão. O pacote lê o ambiente, converte, valida e devolve um objeto tipado. Zero dependências; funciona no Bun e no Node.js.
 
 ```
-Configuration validation failed:
-  - Field 'port' (from PORT): expected a number (got: "abc")
-  - Field 'key' is required: set APP_KEY
-  - Field 'env' must be one of: development, production, test (got: "prod")
+Configuração inválida:
+  - PORT precisa ser um número (campo 'port'); valor recebido: "abc"
+  - Falta a variável de ambiente APP_KEY (campo 'key')
+  - NODE_ENV precisa ser um destes valores: development, production, test (campo 'env'); valor recebido: "prod"
+
+O que fazer: confira as variáveis de ambiente ou o arquivo .env.
 ```
 
 Todos os problemas de uma vez, no boot, em vez de um `undefined` às três da manhã.
@@ -85,9 +87,40 @@ Nos testes, `config.set('app.debug', true)` troca um valor e `config.reset()` de
 - Valor que não converte para o tipo do campo é **erro**, nunca `undefined`.
 - Booleanos aceitam `true/false`, `1/0`, `yes/no` e `on/off`.
 - Variável vazia conta como não definida.
-- **Segredos não aparecem nas mensagens.** Campos com `SECRET`, `TOKEN`, `KEY`, `PASSWORD`, `PASS`, `PRIVATE` ou `CREDENTIAL` no nome, ou marcados com `sensitive: true`, saem como `[redacted]`. Nos demais, só a credencial embutida em uma URL é escondida: `postgres://user:senha@db/app` vira `postgres://[redacted]@db/app`.
+- **Segredos não aparecem nas mensagens.** Campos com `SECRET`, `TOKEN`, `KEY`, `PASSWORD`, `PASS`, `PRIVATE` ou `CREDENTIAL` no nome, ou marcados com `sensitive: true`, saem como `[oculto]`. Nos demais, só a credencial embutida em uma URL é escondida: `postgres://user:senha@db/app` vira `postgres://[oculto]@db/app`.
 
-O erro é um `ConfigValidationError`, caso você queira tratá-lo.
+## Tratar o erro
+
+O erro é um `ConfigValidationError`. O texto é para pessoas e pode mudar de uma versão para outra: um programa decide pelos códigos, que não mudam.
+
+```ts
+import { ConfigValidationError } from '@fluxstack/config'
+
+try {
+  await import('./config')
+} catch (error) {
+  if (error instanceof ConfigValidationError) {
+    error.code // 'CONFIG_INVALID'
+    for (const problem of error.errors) {
+      problem.code // 'REQUIRED', 'INVALID_TYPE'...
+      problem.field // 'server.port'
+      problem.env // 'PORT', quando o campo tem variável
+      problem.message // "PORT precisa ser um número (campo 'server.port')"
+      problem.value // 'abc': o valor recebido, já sem segredos
+    }
+  }
+}
+```
+
+| `code` do problema | Quando |
+|---|---|
+| `REQUIRED` | campo obrigatório sem valor |
+| `INVALID_TYPE` | o valor não é do tipo do campo (número, booleano, objeto JSON) |
+| `NOT_ALLOWED` | fora da lista de valores (`enum`, `env.validate`) |
+| `VALIDATION_FAILED` | recusado pelo `validate` do campo |
+| `TRANSFORM_FAILED` | o `transform` do campo lançou |
+
+Se houver mais de uma cópia do pacote instalada (a do app e a de um plugin), `instanceof` falha entre elas; `error.code === 'CONFIG_INVALID'` vale para todas. `validateConfig` devolve a mesma lista sem lançar, e `env.require` e `env.validate` lançam o mesmo erro.
 
 ## Recarregar sem reiniciar
 

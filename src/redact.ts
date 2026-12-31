@@ -5,7 +5,7 @@
 import { isPlainRecord } from './parse'
 
 const SENSITIVE_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PASS|KEY|PRIVATE|CREDENTIAL)/i
-const MASK = '[redacted]'
+const MASK = '[oculto]'
 
 /** O nome da variável indica que o valor inteiro é segredo? */
 export function isSensitiveName(name: string): boolean {

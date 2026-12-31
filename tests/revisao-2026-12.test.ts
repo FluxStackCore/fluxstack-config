@@ -61,18 +61,18 @@ describe('parseEnvFile', () => {
 
 describe('credenciais fora das mensagens de erro', () => {
   it.each([
-    ['postgres://user:s3nh4@db:5432/app', 'postgres://[redacted]@db:5432/app'],
-    ['redis://:s3nh4@cache:6379', 'redis://[redacted]@cache:6379'],
-    ['postgres:/user:s3nh4@db', 'postgres:/[redacted]@db'],
-    ['postgres://user:s3@nh/4@db/app', 'postgres://[redacted]@db/app'],
-    ['postgres://db/app?user=u&password=s3nh4&ssl=1', 'postgres://db/app?user=u&password=[redacted]&ssl=1'],
+    ['postgres://user:s3nh4@db:5432/app', 'postgres://[oculto]@db:5432/app'],
+    ['redis://:s3nh4@cache:6379', 'redis://[oculto]@cache:6379'],
+    ['postgres:/user:s3nh4@db', 'postgres:/[oculto]@db'],
+    ['postgres://user:s3@nh/4@db/app', 'postgres://[oculto]@db/app'],
+    ['postgres://db/app?user=u&password=s3nh4&ssl=1', 'postgres://db/app?user=u&password=[oculto]&ssl=1'],
     ['http://sem-senha:8080/x', 'http://sem-senha:8080/x'],
   ])('%s', (url, shown) => {
     setEnv('__T_DATABASE_URL', url)
     const never = { validate: () => false }
-    expect(messageOf(() => defineConfig({ url: { ...config.string('__T_DATABASE_URL'), ...never } }))).toContain(`(got: "${shown}")`)
-    expect(messageOf(() => defineConfig({ url: { ...config.array('__T_DATABASE_URL'), ...never } }))).toContain(`(got: ["${shown}"])`)
-    expect(messageOf(() => defineConfig({ url: config.number('__T_DATABASE_URL') }))).toContain(`(got: "${shown}")`)
+    expect(messageOf(() => defineConfig({ url: { ...config.string('__T_DATABASE_URL'), ...never } }))).toContain(`; valor recebido: "${shown}"`)
+    expect(messageOf(() => defineConfig({ url: { ...config.array('__T_DATABASE_URL'), ...never } }))).toContain(`; valor recebido: ["${shown}"]`)
+    expect(messageOf(() => defineConfig({ url: config.number('__T_DATABASE_URL') }))).toContain(`; valor recebido: "${shown}"`)
     expect(messageOf(() => env.validate('__T_DATABASE_URL', ['x']))).toContain(`"${shown}"`)
   })
 
@@ -81,7 +81,7 @@ describe('credenciais fora das mensagens de erro', () => {
     const message = messageOf(() => defineConfig({
       token: { ...config.string('__T_API_TOKEN'), transform: (v) => String(JSON.parse(String(v))) },
     }))
-    expect(message).toContain("Field 'token': transform failed")
+    expect(message).toContain("  - O transform de __T_API_TOKEN falhou (campo 'token')\n")
     expect(message).not.toContain('s3nh4')
     expect(messageOf(() => env.validate('__T_API_TOKEN', ['x']))).not.toContain('s3nh4')
   })

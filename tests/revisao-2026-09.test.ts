@@ -47,17 +47,17 @@ describe('valor inválido no ambiente é erro, não undefined', () => {
   it('número inválido: antes virava undefined e o default se perdia', () => {
     setEnv('__BAD_PORT', 'abc')
     expect(() => defineConfig({ port: config.number('__BAD_PORT', 3000) }))
-      .toThrow(/port.*\(from __BAD_PORT\).*expected a number/s)
+      .toThrow(/__BAD_PORT precisa ser um número \(campo 'port'\)/)
   })
 
   it('booleano fora do padrão: antes qualquer texto virava true', () => {
     setEnv('__BAD_BOOL', 'tru')
-    expect(() => defineConfig({ debug: config.boolean('__BAD_BOOL', false) })).toThrow(/expected a boolean/)
+    expect(() => defineConfig({ debug: config.boolean('__BAD_BOOL', false) })).toThrow(/__BAD_BOOL precisa ser um booleano: true\/false/)
   })
 
   it('objeto com JSON inválido: antes virava {} em silêncio', () => {
     setEnv('__BAD_OBJ', '{nope')
-    expect(() => defineConfig({ o: config.object('__BAD_OBJ', {}) })).toThrow(/expected a JSON object/)
+    expect(() => defineConfig({ o: config.object('__BAD_OBJ', {}) })).toThrow(/__BAD_OBJ precisa ser um objeto JSON/)
   })
 
   it('valores válidos continuam funcionando', () => {
@@ -94,7 +94,7 @@ describe('segredos não aparecem em mensagens de erro', () => {
     } catch (err) {
       message = (err as Error).message
     }
-    expect(message).toContain('[redacted]')
+    expect(message).toContain('[oculto]')
     expect(message).not.toContain('super-secreto-123')
   })
 
@@ -106,7 +106,7 @@ describe('segredos não aparecem em mensagens de erro', () => {
     } catch (err) {
       message = (err as Error).message
     }
-    expect(message).toContain('[redacted]')
+    expect(message).toContain('[oculto]')
     expect(message).not.toContain('"abc"')
   })
 })

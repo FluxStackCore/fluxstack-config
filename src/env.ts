@@ -21,6 +21,7 @@
  * ```
  */
 
+import { ConfigValidationError, expectation, missingMessage, oneOf } from './errors'
 import { isPlainRecord, parseBoolean, parseJsonObject, parseList, parseNumber } from './parse'
 import { isSensitiveName, redact } from './redact'
 
@@ -199,9 +200,8 @@ export const env = {
   require(keys: string[]): void {
     const missing = keys.filter(key => raw(key) === undefined)
     if (missing.length > 0) {
-      throw new Error(
-        `Missing required environment variables: ${missing.join(', ')}\n` +
-        `Please set them in your .env file or environment.`,
+      throw new ConfigValidationError(
+        missing.map(key => ({ field: key, env: key, code: 'REQUIRED', message: missingMessage(key, key) })),
       )
     }
   },
@@ -210,7 +210,13 @@ export const env = {
   validate(key: string, validValues: string[]): void {
     const value = raw(key)
     if (value !== undefined && !validValues.includes(value)) {
-      throw new Error(`Invalid value for ${key}: "${redact(value, isSensitiveName(key))}"\nValid values are: ${validValues.join(', ')}`)
+      throw new ConfigValidationError([{
+        field: key,
+        env: key,
+        code: 'NOT_ALLOWED',
+        message: expectation(key, key, oneOf(validValues)),
+        value: redact(value, isSensitiveName(key)),
+      }])
     }
   },
 

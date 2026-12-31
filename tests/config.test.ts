@@ -144,7 +144,7 @@ describe('@fluxstack/config', () => {
         defineConfig({
           secret: config.string('__TEST_MISSING_REQUIRED', undefined, true),
         })
-      }).toThrow('Configuration validation failed')
+      }).toThrow('Configuração inválida')
     })
 
     it('throws on invalid enum value from env', () => {
@@ -154,7 +154,7 @@ describe('@fluxstack/config', () => {
         defineConfig({
           mode: config.enum('__TEST_BAD_ENUM', ['a', 'b'] as const, undefined, true),
         })
-      }).toThrow("must be one of")
+      }).toThrow('precisa ser um destes valores: a, b')
 
       clearEnv('__TEST_BAD_ENUM')
     })

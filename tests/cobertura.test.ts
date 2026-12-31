@@ -63,14 +63,14 @@ describe('carregamento de campos', () => {
     const c = defineConfig({ a: config.string('__EMPTY_A', 'def') })
     expect(c.a).toBe('def')
     expect(errorsOf(() => defineConfig({ b: config.string('__EMPTY_B', undefined, true) })))
-      .toEqual(["Field 'b' is required: set __EMPTY_B"])
+      .toEqual(["Falta a variável de ambiente __EMPTY_B (campo 'b')"])
   })
 
   it('número: aceita 0, negativo e notação científica; recusa infinito', () => {
     setEnv('__N0', '0'); setEnv('__N1', '-2.5'); setEnv('__N2', '2e2'); setEnv('__N3', 'Infinity')
     expect(defineConfig({ a: config.number('__N0', 9), b: config.number('__N1', 9), c: config.number('__N2', 9) }))
       .toEqual({ a: 0, b: -2.5, c: 200 })
-    expect(errorsOf(() => defineConfig({ d: config.number('__N3', 9) }))[0]).toMatch(/expected a number/)
+    expect(errorsOf(() => defineConfig({ d: config.number('__N3', 9) }))[0]).toMatch(/^__N3 precisa ser um número/)
   })
 
   it('booleano: sem diferenciar maiúsculas nem espaços', () => {
@@ -88,7 +88,7 @@ describe('carregamento de campos', () => {
     setEnv('__ENUM_OK', 'prod'); setEnv('__ENUM_BAD', 'staging')
     expect(defineConfig({ e: config.enum('__ENUM_OK', ['dev', 'prod'] as const, 'dev') }).e).toBe('prod')
     expect(errorsOf(() => defineConfig({ e: config.enum('__ENUM_BAD', ['dev', 'prod'] as const, 'dev') })))
-      .toEqual(["Field 'e' must be one of: dev, prod"])
+      .toEqual(["__ENUM_BAD precisa ser um destes valores: dev, prod (campo 'e')"])
   })
 
   it('validate: mensagem própria ou genérica', () => {
@@ -96,7 +96,7 @@ describe('carregamento de campos', () => {
     const port = { ...config.number('__V1', 3000), validate: (v: number) => v <= 65535 || 'porta fora do intervalo' }
     const even = { ...config.number('__V2', 2), validate: (v: number) => v % 2 === 0 }
     expect(errorsOf(() => defineConfig({ port }))).toEqual(['porta fora do intervalo'])
-    expect(errorsOf(() => defineConfig({ even }))).toEqual(["Field 'even' failed validation"])
+    expect(errorsOf(() => defineConfig({ even }))).toEqual(["__V2 não passou na validação (campo 'even')"])
   })
 
   it('transform: aplicado ao ambiente e ao default; erro vira mensagem', () => {
@@ -108,7 +108,7 @@ describe('carregamento de campos', () => {
     })
     expect(c).toEqual({ a: 'ABC', b: 'DEF' })
     const boom = { ...config.string('__TR', 'x'), transform: () => { throw new Error('quebrou') } }
-    expect(errorsOf(() => defineConfig({ boom }))).toEqual(["Field 'boom': transform failed: quebrou"])
+    expect(errorsOf(() => defineConfig({ boom }))).toEqual(["O transform de __TR falhou (campo 'boom'): quebrou"])
   })
 
   it('reúne vários erros de uma vez, na ordem do schema', () => {
@@ -194,7 +194,7 @@ describe('env (API direta)', () => {
     expect(() => env.require(['__E_REQ'])).not.toThrow()
     expect(() => env.require(['__E_REQ', '__E_FALTA'])).toThrow(/__E_FALTA/)
     expect(() => env.validate('__E_MODE', ['a', 'b'])).not.toThrow()
-    expect(() => env.validate('__E_MODE', ['a'])).toThrow(/Invalid value for __E_MODE/)
+    expect(() => env.validate('__E_MODE', ['a'])).toThrow(/__E_MODE precisa ser um destes valores: a; valor recebido: "b"/)
     expect(() => env.validate('__E_NONE', ['a'])).not.toThrow()
   })
 
