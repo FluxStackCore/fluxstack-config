@@ -21,6 +21,9 @@ As mensagens de erro passaram para o português e cada erro ganhou um código es
   caso: ao carregar, a mensagem diz a variável a definir, mesmo com padrão vazio no schema; em `validateConfig`, que
   não lê o ambiente, é `O campo 'name' é obrigatório e está sem valor`. O `env` do problema traz a variável nos dois.
 - Segredo sai como `[oculto]`, no lugar de `[redacted]`, no texto e em `value`.
+- Variável com nome em português também é segredo: `SENHA`, `CHAVE`, `SEGREDO`, `CREDENCIAL` e `PRIVADO` em qualquer parte
+  do nome, e `senha=`, `chave=` e `segredo=` numa URL. Antes, `PAGAMENTO_SENHA` aparecia inteira na mensagem. Para outro
+  nome, `sensitive: true` no campo.
 - `env.require` e `env.validate` lançam `ConfigValidationError`, com um problema por variável, e não mais um `Error`
   comum com texto próprio.
 - Tipos: quem monta um `ValidationError` à mão precisa informar `code`.

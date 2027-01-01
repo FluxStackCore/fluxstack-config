@@ -4,7 +4,8 @@
 
 import { isPlainRecord } from './parse'
 
-const SENSITIVE_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PASS|KEY|PRIVATE|CREDENTIAL)/i
+/** Em inglês e em português: `PAGAMENTO_SENHA`, `CHAVE_PIX`, `CERTIFICADO_PRIVADO`. */
+const SENSITIVE_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PASS|KEY|PRIVATE|CREDENTIAL|SENHA|CHAVE|SEGREDO|CREDENCIA|PRIVAD[AO])/i
 const MASK = '[oculto]'
 
 /** O nome da variável indica que o valor inteiro é segredo? */
@@ -23,7 +24,7 @@ export function redact(value: unknown, sensitive: boolean): unknown {
   if (typeof value === 'string') {
     return value
       .replace(/([a-z][\w+.-]*:\/*).*@/is, `$1${MASK}@`)
-      .replace(/([?&;\s][\w-]*(?:secret|token|password|passwd|pwd|key)=)[^&;\s]*/gi, `$1${MASK}`)
+      .replace(/([?&;\s][\w-]*(?:secret|token|password|passwd|pwd|key|(?:senha|chave|segredo)[\w-]*)=)[^&;\s]*/gi, `$1${MASK}`)
   }
   if (Array.isArray(value)) return value.map(item => redact(item, false))
   if (isPlainRecord(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redact(v, isSensitiveName(k))]))

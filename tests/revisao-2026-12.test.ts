@@ -66,6 +66,7 @@ describe('credenciais fora das mensagens de erro', () => {
     ['postgres:/user:s3nh4@db', 'postgres:/[oculto]@db'],
     ['postgres://user:s3@nh/4@db/app', 'postgres://[oculto]@db/app'],
     ['postgres://db/app?user=u&password=s3nh4&ssl=1', 'postgres://db/app?user=u&password=[oculto]&ssl=1'],
+    ['https://api/x?chave_api=s3nh4&segredo=s3nh4&senha=s3nh4&uf=sp', 'https://api/x?chave_api=[oculto]&segredo=[oculto]&senha=[oculto]&uf=sp'],
     ['http://sem-senha:8080/x', 'http://sem-senha:8080/x'],
   ])('%s', (url, shown) => {
     setEnv('__T_DATABASE_URL', url)
@@ -74,6 +75,24 @@ describe('credenciais fora das mensagens de erro', () => {
     expect(messageOf(() => defineConfig({ url: { ...config.array('__T_DATABASE_URL'), ...never } }))).toContain(`; valor recebido: ["${shown}"]`)
     expect(messageOf(() => defineConfig({ url: config.number('__T_DATABASE_URL') }))).toContain(`; valor recebido: "${shown}"`)
     expect(messageOf(() => env.validate('__T_DATABASE_URL', ['x']))).toContain(`"${shown}"`)
+  })
+
+  it.each(['PAGAMENTO_SENHA', 'CHAVE_PIX', 'SEGREDO_DO_JWT', 'CREDENCIAIS_AWS', 'CERTIFICADO_PRIVADO'])(
+    'nome em português: %s',
+    (name) => {
+      setEnv(`__T_${name}`, 's3nh4')
+      const error = messageOf(() => defineConfig({ x: { ...config.string(`__T_${name}`), validate: () => false } }))
+      expect(error).toContain('valor recebido: "[oculto]"')
+      expect(error).not.toContain('s3nh4')
+      expect(messageOf(() => env.validate(`__T_${name}`, ['x']))).not.toContain('s3nh4')
+    },
+  )
+
+  it('objeto JSON: a chave em português também é escondida', () => {
+    setEnv('__T_BANCO', '{"usuario":"ana","senha":"s3nh4"}')
+    const error = messageOf(() => defineConfig({ banco: { ...config.object('__T_BANCO'), validate: () => false } }))
+    expect(error).toContain('ana')
+    expect(error).not.toContain('s3nh4')
   })
 
   it('erro de transform não repete o valor sensível', () => {

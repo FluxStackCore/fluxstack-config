@@ -87,7 +87,7 @@ Nos testes, `config.set('app.debug', true)` troca um valor e `config.reset()` de
 - Valor que não converte para o tipo do campo é **erro**, nunca `undefined`.
 - Booleanos aceitam `true/false`, `1/0`, `yes/no` e `on/off`.
 - Variável vazia conta como não definida.
-- **Segredos não aparecem nas mensagens.** Campos com `SECRET`, `TOKEN`, `KEY`, `PASSWORD`, `PASS`, `PRIVATE` ou `CREDENTIAL` no nome, ou marcados com `sensitive: true`, saem como `[oculto]`. Nos demais, só a credencial embutida em uma URL é escondida: `postgres://user:senha@db/app` vira `postgres://[oculto]@db/app`.
+- **Segredos não aparecem nas mensagens.** Campos com `SECRET`, `TOKEN`, `KEY`, `PASSWORD`, `PASS`, `PRIVATE` ou `CREDENTIAL` no nome, os mesmos em português (`SENHA`, `CHAVE`, `SEGREDO`, `CREDENCIAL`, `PRIVADO`) ou marcados com `sensitive: true`, saem como `[oculto]`. Nos demais, só a credencial embutida em uma URL é escondida: `postgres://user:senha@db/app` vira `postgres://[oculto]@db/app`.
 
 ## Tratar o erro
 
