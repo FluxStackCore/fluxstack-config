@@ -1,6 +1,6 @@
 # Changelog
 
-## Próxima versão
+## 1.2.0 — 2027-01-01
 
 As mensagens de erro passaram para o português e cada erro ganhou um código estável.
 
